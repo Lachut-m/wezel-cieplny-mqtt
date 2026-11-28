@@ -1,0 +1,91 @@
+// ============================================================================
+// Regulacja [DB17] – wersja 0.3 (2026-11-26)
+// Sterowanie MANUAL/AUTO: piec (DQ6) ON/OFF z histerezą, wentylatory
+// FAN_1 (DQ5) i FAN_2 (DQ4) progowo z histerezą, zabezpieczenia.
+// Zmiana: dostęp zoptymalizowany (wymagany dla timerów TON_TIME w DB).
+// Pierwsze 7 zmiennych – pozostałość po wcześniejszym ćwiczeniu, nieużywane.
+// ============================================================================
+DATA_BLOCK "Regulacja"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.3
+NON_RETAIN
+   VAR
+      poziom_wody : Real;
+      cisnienie : Real;
+      poziom_zadany : Real;
+      cisnienie_max : Real;
+      sygnal_na_pompe : Real;
+      pid_wyjscie_tymczasowe : Real;
+      sygnal_mqtt : USInt;
+
+      // ===== Tryb pracy i polecenia ręczne =====
+      Tryb_Auto : Bool;                    // FALSE = MANUAL, TRUE = AUTO
+      Reczny_Grzalka : Bool;               // MANUAL: piec (DQ6)
+      Reczny_FAN1 : Bool;                  // MANUAL: FAN_1 (DQ5)
+      Reczny_FAN2 : Bool;                  // MANUAL: FAN_2 (DQ4)
+      Kwituj : Bool;                       // kwitowanie alarmów (impuls, zerowany przez program)
+
+      // ===== Konfiguracja czujników (numer kanału 1..6 = K1..K6; 0 = brak) =====
+      Wybor_Czujnika_Pieca : Int;          // np. kanał TT P100-5 lub TT P100-4
+      Wybor_Czujnika_Chlodzenia : Int;     // kanał TT P100-1 (pomieszczenie)
+
+      // ===== Nastawy =====
+      Temp_Zadana : Real;                  // [°C] piec: wyłączenie przy ϑ >= Temp_Zadana
+      Histereza_Grzalki : Real;            // [K]  piec: załączenie przy ϑ <= Temp_Zadana - H
+      Min_Czas_Stanu_Grzalki : Time;       // minimalny czas między przełączeniami (stycznik K3)
+      Prog_FAN1 : Real;                    // [°C] załączenie FAN_1
+      Prog_FAN2 : Real;                    // [°C] załączenie FAN_2 (drugi stopień)
+      Histereza_Wentylatorow : Real;       // [K]
+      Temp_Max_Bezp : Real;                // [°C] wyłączenie awaryjne pieca
+      Prog_Potwierdzenia : Real;           // [°C] alarm braku DI0 tylko poniżej tej temperatury
+      Czas_Potwierdzenia : Time;           // zwłoka alarmów potwierdzenia
+
+      // ===== Wartości bieżące =====
+      Temp_Pieca : Real;                   // [°C]
+      Temp_Pieca_Wazna : Bool;
+      Temp_Chlodzenia : Real;              // [°C]
+      Temp_Chlodzenia_Wazna : Bool;
+      Temp_Max_Zmierzona : Real;           // [°C] maksimum z ważnych K1..K6
+
+      // ===== Zabezpieczenia =====
+      Przegrzanie : Bool;                  // zatrzask ϑ >= Temp_Max_Bezp
+      Blokada_Czujnik : Bool;              // błąd / brak danych czujnika pieca
+      Blokada_MQTT : Bool;                 // brak połączenia z brokerem lub danych z kasety
+      Blokada_Grzalki : Bool;              // suma blokad -> DQ6 = FALSE
+
+      // ===== Logika i rozkazy =====
+      Zadanie_Grzalki : Bool;              // wynik MANUAL/AUTO przed blokadami
+      Zadanie_FAN1 : Bool;
+      Zadanie_FAN2 : Bool;
+      Cmd_Grzalka : Bool;                  // -> DQ_All bit 6
+      Cmd_Grzalka_Poprz : Bool;
+      Cmd_FAN1 : Bool;                     // -> DQ_All bit 5
+      Cmd_FAN2 : Bool;                     // -> DQ_All bit 4
+      T_Stan_Grzalki : TON_TIME;
+
+      // ===== Potwierdzenie pracy pieca (DI0) =====
+      Status_Grzalki : Bool;               // DI0 = DI_BOILER_STATUS
+      Alarm_Potwierdzenia : Bool;          // rozkaz ON, brak DI0 (poniżej Prog_Potwierdzenia)
+      Alarm_Grzalka_Bez_Rozkazu : Bool;    // DI0 = 1 bez rozkazu (np. sklejony stycznik K3)
+      T_Potwierdzenia : TON_TIME;
+      T_Bez_Rozkazu : TON_TIME;
+   END_VAR
+
+
+BEGIN
+   poziom_zadany := 70.0;
+   cisnienie_max := 8000.0;
+   Tryb_Auto := false;
+   Wybor_Czujnika_Pieca := 0;
+   Wybor_Czujnika_Chlodzenia := 0;
+   Temp_Zadana := 45.0;
+   Histereza_Grzalki := 2.0;
+   Min_Czas_Stanu_Grzalki := T#10S;
+   Prog_FAN1 := 28.0;
+   Prog_FAN2 := 30.0;
+   Histereza_Wentylatorow := 1.0;
+   Temp_Max_Bezp := 65.0;
+   Prog_Potwierdzenia := 50.0;
+   Czas_Potwierdzenia := T#5S;
+
+END_DATA_BLOCK

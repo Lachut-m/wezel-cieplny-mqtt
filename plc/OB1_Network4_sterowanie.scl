@@ -1,0 +1,188 @@
+// =====================================================================
+// Main [OB1] – Network 4: sterowanie MANUAL/AUTO (wersja 0.3.2 – bez funkcji FC)
+// Piec (HEATER, DQ6): ON/OFF z histerezą, minimalny czas stanu
+// Wentylatory FAN_1 (DQ5), FAN_2 (DQ4): dwustopniowo, progowo z histerezą
+// Zabezpieczenia aktywne w obu trybach: ϑ >= 65 °C, błąd czujnika pieca,
+// brak połączenia MQTT / danych z kasety -> DQ6 = FALSE natychmiast.
+// =====================================================================
+
+REGION 1. Wybór czujników i maksimum temperatur
+    // Czujnik pieca (numer kanału 1..6; inny numer = pomiar nieważny)
+    CASE "Regulacja".Wybor_Czujnika_Pieca OF
+        1:
+            "Regulacja".Temp_Pieca := "Dane_MQTT_publish_1".K1_Temp;
+            "Regulacja".Temp_Pieca_Wazna := NOT ("Dane_MQTT_publish_1".K1_Blad_Czujnika OR "Dane_MQTT_publish_1".K1_Brak_Danych);
+        2:
+            "Regulacja".Temp_Pieca := "Dane_MQTT_publish_1".K2_Temp;
+            "Regulacja".Temp_Pieca_Wazna := NOT ("Dane_MQTT_publish_1".K2_Blad_Czujnika OR "Dane_MQTT_publish_1".K2_Brak_Danych);
+        3:
+            "Regulacja".Temp_Pieca := "Dane_MQTT_publish_1".K3_Temp;
+            "Regulacja".Temp_Pieca_Wazna := NOT ("Dane_MQTT_publish_1".K3_Blad_Czujnika OR "Dane_MQTT_publish_1".K3_Brak_Danych);
+        4:
+            "Regulacja".Temp_Pieca := "Dane_MQTT_publish_1".K4_Temp;
+            "Regulacja".Temp_Pieca_Wazna := NOT ("Dane_MQTT_publish_1".K4_Blad_Czujnika OR "Dane_MQTT_publish_1".K4_Brak_Danych);
+        5:
+            "Regulacja".Temp_Pieca := "Dane_MQTT_publish_1".K5_Temp;
+            "Regulacja".Temp_Pieca_Wazna := NOT ("Dane_MQTT_publish_1".K5_Blad_Czujnika OR "Dane_MQTT_publish_1".K5_Brak_Danych);
+        6:
+            "Regulacja".Temp_Pieca := "Dane_MQTT_publish_1".K6_Temp;
+            "Regulacja".Temp_Pieca_Wazna := NOT ("Dane_MQTT_publish_1".K6_Blad_Czujnika OR "Dane_MQTT_publish_1".K6_Brak_Danych);
+        ELSE
+            "Regulacja".Temp_Pieca := 0.0;
+            "Regulacja".Temp_Pieca_Wazna := FALSE;
+    END_CASE;
+
+    // Czujnik chłodzenia (pomieszczenie)
+    CASE "Regulacja".Wybor_Czujnika_Chlodzenia OF
+        1:
+            "Regulacja".Temp_Chlodzenia := "Dane_MQTT_publish_1".K1_Temp;
+            "Regulacja".Temp_Chlodzenia_Wazna := NOT ("Dane_MQTT_publish_1".K1_Blad_Czujnika OR "Dane_MQTT_publish_1".K1_Brak_Danych);
+        2:
+            "Regulacja".Temp_Chlodzenia := "Dane_MQTT_publish_1".K2_Temp;
+            "Regulacja".Temp_Chlodzenia_Wazna := NOT ("Dane_MQTT_publish_1".K2_Blad_Czujnika OR "Dane_MQTT_publish_1".K2_Brak_Danych);
+        3:
+            "Regulacja".Temp_Chlodzenia := "Dane_MQTT_publish_1".K3_Temp;
+            "Regulacja".Temp_Chlodzenia_Wazna := NOT ("Dane_MQTT_publish_1".K3_Blad_Czujnika OR "Dane_MQTT_publish_1".K3_Brak_Danych);
+        4:
+            "Regulacja".Temp_Chlodzenia := "Dane_MQTT_publish_1".K4_Temp;
+            "Regulacja".Temp_Chlodzenia_Wazna := NOT ("Dane_MQTT_publish_1".K4_Blad_Czujnika OR "Dane_MQTT_publish_1".K4_Brak_Danych);
+        5:
+            "Regulacja".Temp_Chlodzenia := "Dane_MQTT_publish_1".K5_Temp;
+            "Regulacja".Temp_Chlodzenia_Wazna := NOT ("Dane_MQTT_publish_1".K5_Blad_Czujnika OR "Dane_MQTT_publish_1".K5_Brak_Danych);
+        6:
+            "Regulacja".Temp_Chlodzenia := "Dane_MQTT_publish_1".K6_Temp;
+            "Regulacja".Temp_Chlodzenia_Wazna := NOT ("Dane_MQTT_publish_1".K6_Blad_Czujnika OR "Dane_MQTT_publish_1".K6_Brak_Danych);
+        ELSE
+            "Regulacja".Temp_Chlodzenia := 0.0;
+            "Regulacja".Temp_Chlodzenia_Wazna := FALSE;
+    END_CASE;
+
+    // Maksimum z ważnych K1..K6 – zabezpieczenie niezależne od wyboru czujnika
+    #tmp_Tmax := -1000.0;
+    IF NOT ("Dane_MQTT_publish_1".K1_Blad_Czujnika OR "Dane_MQTT_publish_1".K1_Brak_Danych) AND ("Dane_MQTT_publish_1".K1_Temp > #tmp_Tmax) THEN
+        #tmp_Tmax := "Dane_MQTT_publish_1".K1_Temp;
+    END_IF;
+    IF NOT ("Dane_MQTT_publish_1".K2_Blad_Czujnika OR "Dane_MQTT_publish_1".K2_Brak_Danych) AND ("Dane_MQTT_publish_1".K2_Temp > #tmp_Tmax) THEN
+        #tmp_Tmax := "Dane_MQTT_publish_1".K2_Temp;
+    END_IF;
+    IF NOT ("Dane_MQTT_publish_1".K3_Blad_Czujnika OR "Dane_MQTT_publish_1".K3_Brak_Danych) AND ("Dane_MQTT_publish_1".K3_Temp > #tmp_Tmax) THEN
+        #tmp_Tmax := "Dane_MQTT_publish_1".K3_Temp;
+    END_IF;
+    IF NOT ("Dane_MQTT_publish_1".K4_Blad_Czujnika OR "Dane_MQTT_publish_1".K4_Brak_Danych) AND ("Dane_MQTT_publish_1".K4_Temp > #tmp_Tmax) THEN
+        #tmp_Tmax := "Dane_MQTT_publish_1".K4_Temp;
+    END_IF;
+    IF NOT ("Dane_MQTT_publish_1".K5_Blad_Czujnika OR "Dane_MQTT_publish_1".K5_Brak_Danych) AND ("Dane_MQTT_publish_1".K5_Temp > #tmp_Tmax) THEN
+        #tmp_Tmax := "Dane_MQTT_publish_1".K5_Temp;
+    END_IF;
+    IF NOT ("Dane_MQTT_publish_1".K6_Blad_Czujnika OR "Dane_MQTT_publish_1".K6_Brak_Danych) AND ("Dane_MQTT_publish_1".K6_Temp > #tmp_Tmax) THEN
+        #tmp_Tmax := "Dane_MQTT_publish_1".K6_Temp;
+    END_IF;
+    "Regulacja".Temp_Max_Zmierzona := #tmp_Tmax;
+END_REGION
+
+REGION 2. Zabezpieczenia (MANUAL i AUTO)
+    // Przegrzanie – zatrzask; skasowanie Kwituj dopiero 5 K poniżej progu
+    IF "Regulacja".Temp_Max_Zmierzona >= "Regulacja".Temp_Max_Bezp THEN
+        "Regulacja".Przegrzanie := TRUE;
+    ELSIF "Regulacja".Kwituj AND ("Regulacja".Temp_Max_Zmierzona < "Regulacja".Temp_Max_Bezp - 5.0) THEN
+        "Regulacja".Przegrzanie := FALSE;
+    END_IF;
+
+    "Regulacja".Blokada_Czujnik := NOT "Regulacja".Temp_Pieca_Wazna;
+    "Regulacja".Blokada_MQTT := NOT "LMQTT_Client_DB".valid OR "Dane_MQTT_publish_1".Kaseta_Brak_Danych;
+    "Regulacja".Blokada_Grzalki := "Regulacja".Przegrzanie
+                                   OR "Regulacja".Blokada_Czujnik
+                                   OR "Regulacja".Blokada_MQTT;
+END_REGION
+
+REGION 3. Logika MANUAL / AUTO
+    IF "Regulacja".Tryb_Auto THEN
+        // --- Piec: załączenie przy ϑ <= SP - H, wyłączenie przy ϑ >= SP ---
+        IF NOT "Regulacja".Temp_Pieca_Wazna THEN
+            "Regulacja".Zadanie_Grzalki := FALSE;
+        ELSIF "Regulacja".Temp_Pieca <= "Regulacja".Temp_Zadana - "Regulacja".Histereza_Grzalki THEN
+            "Regulacja".Zadanie_Grzalki := TRUE;
+        ELSIF "Regulacja".Temp_Pieca >= "Regulacja".Temp_Zadana THEN
+            "Regulacja".Zadanie_Grzalki := FALSE;
+        END_IF; // w paśmie histerezy – stan bez zmian
+
+        // --- Wentylatory: załączenie przy ϑ >= próg, wyłączenie przy ϑ <= próg - H ---
+        IF NOT "Regulacja".Temp_Chlodzenia_Wazna THEN
+            "Regulacja".Zadanie_FAN1 := FALSE;
+            "Regulacja".Zadanie_FAN2 := FALSE;
+        ELSE
+            IF "Regulacja".Temp_Chlodzenia >= "Regulacja".Prog_FAN1 THEN
+                "Regulacja".Zadanie_FAN1 := TRUE;
+            ELSIF "Regulacja".Temp_Chlodzenia <= "Regulacja".Prog_FAN1 - "Regulacja".Histereza_Wentylatorow THEN
+                "Regulacja".Zadanie_FAN1 := FALSE;
+            END_IF;
+            IF "Regulacja".Temp_Chlodzenia >= "Regulacja".Prog_FAN2 THEN
+                "Regulacja".Zadanie_FAN2 := TRUE;
+            ELSIF "Regulacja".Temp_Chlodzenia <= "Regulacja".Prog_FAN2 - "Regulacja".Histereza_Wentylatorow THEN
+                "Regulacja".Zadanie_FAN2 := FALSE;
+            END_IF;
+        END_IF;
+    ELSE
+        // --- MANUAL: polecenia z tablicy obserwacji / HMI ---
+        "Regulacja".Zadanie_Grzalki := "Regulacja".Reczny_Grzalka;
+        "Regulacja".Zadanie_FAN1 := "Regulacja".Reczny_FAN1;
+        "Regulacja".Zadanie_FAN2 := "Regulacja".Reczny_FAN2;
+    END_IF;
+END_REGION
+
+REGION 4. Rozkazy wyjściowe
+    // Piec: blokada działa natychmiast; zwykłe przełączenie dopiero po
+    // upływie Min_Czas_Stanu_Grzalki od poprzedniej zmiany (ochrona stycznika K3)
+    IF "Regulacja".Blokada_Grzalki THEN
+        "Regulacja".Cmd_Grzalka := FALSE;
+    ELSIF ("Regulacja".Zadanie_Grzalki XOR "Regulacja".Cmd_Grzalka) AND "Regulacja".T_Stan_Grzalki.Q THEN
+        "Regulacja".Cmd_Grzalka := "Regulacja".Zadanie_Grzalki;
+    END_IF;
+    "Regulacja".T_Stan_Grzalki(IN := NOT ("Regulacja".Cmd_Grzalka XOR "Regulacja".Cmd_Grzalka_Poprz),
+                               PT := "Regulacja".Min_Czas_Stanu_Grzalki);
+    "Regulacja".Cmd_Grzalka_Poprz := "Regulacja".Cmd_Grzalka;
+
+    "Regulacja".Cmd_FAN1 := "Regulacja".Zadanie_FAN1;
+    "Regulacja".Cmd_FAN2 := "Regulacja".Zadanie_FAN2;
+
+    // Złożenie bajtu wyjść kasety (pozostałe bity = 0)
+    #tmp_DQ := BYTE#16#00;
+    #tmp_DQ.%X4 := "Regulacja".Cmd_FAN2;      // DQ4 -> R140P -> FAN_2
+    #tmp_DQ.%X5 := "Regulacja".Cmd_FAN1;      // DQ5 -> R144Z -> FAN_1
+    #tmp_DQ.%X6 := "Regulacja".Cmd_Grzalka;   // DQ6 -> R132P -> K3 -> HEATER
+    "Dane_MQTT_publish_1".DQ_All := #tmp_DQ;  // Network 1 wyśle przy zmianie i cyklicznie
+END_REGION
+
+REGION 5. Potwierdzenie pracy pieca (DI0 = DI_BOILER_STATUS)
+    "Regulacja".Status_Grzalki := "Dane_MQTT_publish_1".DI_All.%X0;
+
+    // Rozkaz ON bez potwierdzenia – tylko poniżej Prog_Potwierdzenia,
+    // bo wyżej może zadziałać termostat pieca (55–60 °C)
+    "Regulacja".T_Potwierdzenia(IN := "Regulacja".Cmd_Grzalka
+                                      AND NOT "Regulacja".Status_Grzalki
+                                      AND "Regulacja".Temp_Pieca_Wazna
+                                      AND ("Regulacja".Temp_Pieca < "Regulacja".Prog_Potwierdzenia)
+                                      AND NOT "Dane_MQTT_publish_1".Kaseta_Brak_Danych,
+                                PT := "Regulacja".Czas_Potwierdzenia);
+
+    // Potwierdzenie bez rozkazu – grzałka pracuje mimo DQ6 = 0 (np. sklejony K3)
+    "Regulacja".T_Bez_Rozkazu(IN := NOT "Regulacja".Cmd_Grzalka
+                                    AND "Regulacja".Status_Grzalki
+                                    AND NOT "Dane_MQTT_publish_1".Kaseta_Brak_Danych,
+                              PT := "Regulacja".Czas_Potwierdzenia);
+
+    // Alarmy z zatrzaskiem, kasowane Kwituj
+    IF "Regulacja".T_Potwierdzenia.Q THEN
+        "Regulacja".Alarm_Potwierdzenia := TRUE;
+    ELSIF "Regulacja".Kwituj THEN
+        "Regulacja".Alarm_Potwierdzenia := FALSE;
+    END_IF;
+    IF "Regulacja".T_Bez_Rozkazu.Q THEN
+        "Regulacja".Alarm_Grzalka_Bez_Rozkazu := TRUE;
+    ELSIF "Regulacja".Kwituj THEN
+        "Regulacja".Alarm_Grzalka_Bez_Rozkazu := FALSE;
+    END_IF;
+
+    // Kwituj działa jak impuls – zerowany po jednym cyklu
+    "Regulacja".Kwituj := FALSE;
+END_REGION

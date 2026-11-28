@@ -1,0 +1,229 @@
+// =====================================================================
+// Main [OB1] – Network 3: odbiór i skalowanie K1–K8 (wersja 0.5)
+// Źródło danych: jedna wiadomość zbiorcza z koncentratora (ESP32 #2)
+//   temat lab/esp32/pomiary, treść "ai0;ai1;ai2;ai3;di;k5;k6;k7;k8;hb"
+//   pola 0–3: surowe N z AI kasety (0..4095), pole 4: bajt DI kasety,
+//   pola 5–8: napięcia [mV] na bocznikach K5–K8; pole 9: echo heartbeatu PLC
+//   odebranego przez ESP32 (dowód, że publikacje PLC docierają do brokera);
+//   pole puste = brak danych.
+// Kaseta (K1–K4): U = N·q_AI [V] -> I = U/R·1000 [mA]
+// ESP32  (K5–K8): I = U[mV]/R [mA]
+// Skalowanie: x = x_min + (I - 4)/16·(x_max - x_min); K3: ϑ = 10·I - 100
+// Błąd pętli: I < Prog_Przerwa_mA lub I > Prog_Zwarcie_mA (ESP32: też nasycenie ADC)
+//
+// Dodatkowe zmienne Temp OB1: tmp_k : Int;
+//   tmp_Pole : Array[0..9] of DInt;  tmp_Pole_OK : Array[0..9] of Bool;
+// =====================================================================
+
+REGION Zerowanie impulsów nowej wiadomości
+    "Dane_MQTT_publish_1".Nowa_K1 := FALSE;
+    "Dane_MQTT_publish_1".Nowa_K2 := FALSE;
+    "Dane_MQTT_publish_1".Nowa_K3 := FALSE;
+    "Dane_MQTT_publish_1".Nowa_K4 := FALSE;
+    "Dane_MQTT_publish_1".Nowa_K5 := FALSE;
+    "Dane_MQTT_publish_1".Nowa_K6 := FALSE;
+    "Dane_MQTT_publish_1".Nowa_K7 := FALSE;
+    "Dane_MQTT_publish_1".Nowa_K8 := FALSE;
+    "Dane_MQTT_publish_1".Nowa_DI := FALSE;
+    "Dane_MQTT_publish_1".Nowe_Echo := FALSE;
+END_REGION
+
+REGION Odbiór i parsowanie
+    IF "LMQTT_Client_DB".valid AND ("Dane_MQTT_publish_1".Odebrany_Temat <> WSTRING#'') THEN
+
+        // --- Status ESP32 #2: "online" / "offline" (retained, LWT) ---
+        IF "Dane_MQTT_publish_1".Odebrany_Temat = WSTRING#'lab/esp32/status' THEN
+            "Dane_MQTT_publish_1".ESP32_Online := ("LMQTT_Client_DB".receivedMsgDataLen >= 2)
+                AND ("Dane_MQTT_publish_1".Odebrabe_Bajty[1] = BYTE#16#6E);   // 'n' w "online"
+
+        // --- Wiadomość zbiorcza: podział na pola rozdzielone ';' ---
+        ELSIF "Dane_MQTT_publish_1".Odebrany_Temat = WSTRING#'lab/esp32/pomiary' THEN
+            FOR #tmp_k := 0 TO 9 DO
+                #tmp_Pole[#tmp_k] := 0;
+                #tmp_Pole_OK[#tmp_k] := FALSE;
+            END_FOR;
+            #tmp_Dl := UDINT_TO_INT("LMQTT_Client_DB".receivedMsgDataLen);
+            IF #tmp_Dl > 64 THEN
+                #tmp_Dl := 64; // rozmiar Odebrabe_Bajty[0..63]
+            END_IF;
+            #tmp_k := 0;
+            #tmp_Wartosc := 0;
+            #tmp_Poprawne := FALSE;
+            // Ostatni obieg (tmp_i = tmp_Dl) zamyka ostatnie pole
+            FOR #tmp_i := 0 TO #tmp_Dl DO
+                IF #tmp_i < #tmp_Dl THEN
+                    #tmp_Znak := BYTE_TO_INT("Dane_MQTT_publish_1".Odebrabe_Bajty[#tmp_i]);
+                ELSE
+                    #tmp_Znak := 59; // ';'
+                END_IF;
+                IF (#tmp_Znak >= 48) AND (#tmp_Znak <= 57) THEN
+                    IF #tmp_Wartosc < 100000 THEN
+                        #tmp_Wartosc := #tmp_Wartosc * 10 + INT_TO_DINT(#tmp_Znak - 48);
+                    END_IF;
+                    #tmp_Poprawne := TRUE;
+                ELSIF #tmp_Znak = 59 THEN
+                    IF #tmp_k <= 9 THEN
+                        #tmp_Pole[#tmp_k] := #tmp_Wartosc;
+                        #tmp_Pole_OK[#tmp_k] := #tmp_Poprawne;
+                    END_IF;
+                    #tmp_k := #tmp_k + 1;
+                    #tmp_Wartosc := 0;
+                    #tmp_Poprawne := FALSE;
+                END_IF;
+            END_FOR;
+
+            // K1 (pole 0, AI/0, TMT112): 4–20 mA, 0…100 °C, R1
+            IF #tmp_Pole_OK[0] AND (#tmp_Pole[0] <= 4095) THEN
+                "Dane_MQTT_publish_1".AI_0_Raw := DINT_TO_INT(#tmp_Pole[0]);
+                "Dane_MQTT_publish_1".AI_0_Napiecie := INT_TO_REAL("Dane_MQTT_publish_1".AI_0_Raw) * "Dane_MQTT_publish_1".q_AI;
+                "Dane_MQTT_publish_1".K1_Prad := "Dane_MQTT_publish_1".AI_0_Napiecie / "Dane_MQTT_publish_1".R1_Bocznik * 1000.0;
+                "Dane_MQTT_publish_1".K1_Temp := ("Dane_MQTT_publish_1".K1_Prad - 4.0) / 16.0 * 100.0;
+                "Dane_MQTT_publish_1".K1_Blad_Czujnika := ("Dane_MQTT_publish_1".K1_Prad < "Dane_MQTT_publish_1".Prog_Przerwa_mA)
+                    OR ("Dane_MQTT_publish_1".K1_Prad > "Dane_MQTT_publish_1".Prog_Zwarcie_mA);
+                "Dane_MQTT_publish_1".Nowa_K1 := TRUE;
+            END_IF;
+
+            // K2 (pole 1, AI/1, TMT111): 4–20 mA, 0…100 °C, R2
+            IF #tmp_Pole_OK[1] AND (#tmp_Pole[1] <= 4095) THEN
+                "Dane_MQTT_publish_1".AI_1_Raw := DINT_TO_INT(#tmp_Pole[1]);
+                "Dane_MQTT_publish_1".AI_1_Napiecie := INT_TO_REAL("Dane_MQTT_publish_1".AI_1_Raw) * "Dane_MQTT_publish_1".q_AI;
+                "Dane_MQTT_publish_1".K2_Prad := "Dane_MQTT_publish_1".AI_1_Napiecie / "Dane_MQTT_publish_1".R2_Bocznik * 1000.0;
+                "Dane_MQTT_publish_1".K2_Temp := ("Dane_MQTT_publish_1".K2_Prad - 4.0) / 16.0 * 100.0;
+                "Dane_MQTT_publish_1".K2_Blad_Czujnika := ("Dane_MQTT_publish_1".K2_Prad < "Dane_MQTT_publish_1".Prog_Przerwa_mA)
+                    OR ("Dane_MQTT_publish_1".K2_Prad > "Dane_MQTT_publish_1".Prog_Zwarcie_mA);
+                "Dane_MQTT_publish_1".Nowa_K2 := TRUE;
+            END_IF;
+
+            // K3 (pole 2, AI/2, ABA-6PT330): 0–20 mA, −100…+100 °C, R3
+            IF #tmp_Pole_OK[2] AND (#tmp_Pole[2] <= 4095) THEN
+                "Dane_MQTT_publish_1".AI_2_Raw := DINT_TO_INT(#tmp_Pole[2]);
+                "Dane_MQTT_publish_1".AI_2_Napiecie := INT_TO_REAL("Dane_MQTT_publish_1".AI_2_Raw) * "Dane_MQTT_publish_1".q_AI;
+                "Dane_MQTT_publish_1".K3_Prad := "Dane_MQTT_publish_1".AI_2_Napiecie / "Dane_MQTT_publish_1".R3_Bocznik * 1000.0;
+                "Dane_MQTT_publish_1".K3_Temp := 10.0 * "Dane_MQTT_publish_1".K3_Prad - 100.0;
+                "Dane_MQTT_publish_1".K3_Blad_Czujnika := ("Dane_MQTT_publish_1".K3_Prad < "Dane_MQTT_publish_1".Prog_Przerwa_mA)
+                    OR ("Dane_MQTT_publish_1".K3_Prad > "Dane_MQTT_publish_1".Prog_Zwarcie_mA);
+                "Dane_MQTT_publish_1".Nowa_K3 := TRUE;
+            END_IF;
+
+            // K4 (pole 3, AI/3, TSM470): 4–20 mA, K4_T_min…K4_T_max, R4
+            IF #tmp_Pole_OK[3] AND (#tmp_Pole[3] <= 4095) THEN
+                "Dane_MQTT_publish_1".AI_3_Raw := DINT_TO_INT(#tmp_Pole[3]);
+                "Dane_MQTT_publish_1".AI_3_Napiecie := INT_TO_REAL("Dane_MQTT_publish_1".AI_3_Raw) * "Dane_MQTT_publish_1".q_AI;
+                "Dane_MQTT_publish_1".K4_Prad := "Dane_MQTT_publish_1".AI_3_Napiecie / "Dane_MQTT_publish_1".R4_Bocznik * 1000.0;
+                "Dane_MQTT_publish_1".K4_Temp := "Dane_MQTT_publish_1".K4_T_min + ("Dane_MQTT_publish_1".K4_Prad - 4.0) / 16.0 * ("Dane_MQTT_publish_1".K4_T_max - "Dane_MQTT_publish_1".K4_T_min);
+                "Dane_MQTT_publish_1".K4_Blad_Czujnika := ("Dane_MQTT_publish_1".K4_Prad < "Dane_MQTT_publish_1".Prog_Przerwa_mA)
+                    OR ("Dane_MQTT_publish_1".K4_Prad > "Dane_MQTT_publish_1".Prog_Zwarcie_mA);
+                "Dane_MQTT_publish_1".Nowa_K4 := TRUE;
+            END_IF;
+
+            // Wejścia cyfrowe kasety (pole 4, bit 0 = DI0 = status pieca)
+            IF #tmp_Pole_OK[4] AND (#tmp_Pole[4] <= 255) THEN
+                "Dane_MQTT_publish_1".DI_All := INT_TO_BYTE(DINT_TO_INT(#tmp_Pole[4]));
+                "Dane_MQTT_publish_1".Nowa_DI := TRUE;
+            END_IF;
+
+            // K5 (pole 5, ESP32 GPIO35, TT P100-Zew): 4–20 mA, R5
+            IF #tmp_Pole_OK[5] AND (#tmp_Pole[5] <= 3300) THEN
+                "Dane_MQTT_publish_1".K5_mV := DINT_TO_INT(#tmp_Pole[5]);
+                "Dane_MQTT_publish_1".K5_Napiecie := INT_TO_REAL("Dane_MQTT_publish_1".K5_mV) / 1000.0;
+                "Dane_MQTT_publish_1".K5_Prad := INT_TO_REAL("Dane_MQTT_publish_1".K5_mV) / "Dane_MQTT_publish_1".R5_Bocznik;
+                "Dane_MQTT_publish_1".K5_Temp := "Dane_MQTT_publish_1".K5_T_min + ("Dane_MQTT_publish_1".K5_Prad - 4.0) / 16.0 * ("Dane_MQTT_publish_1".K5_T_max - "Dane_MQTT_publish_1".K5_T_min);
+                "Dane_MQTT_publish_1".K5_Blad_Czujnika := ("Dane_MQTT_publish_1".K5_Prad < "Dane_MQTT_publish_1".Prog_Przerwa_mA)
+                    OR ("Dane_MQTT_publish_1".K5_Prad > "Dane_MQTT_publish_1".Prog_Zwarcie_mA)
+                    OR ("Dane_MQTT_publish_1".K5_mV >= "Dane_MQTT_publish_1".Prog_Nasycenie_mV);
+                "Dane_MQTT_publish_1".Nowa_K5 := TRUE;
+            END_IF;
+
+            // K6 (pole 6, ESP32 GPIO34): 4–20 mA, R6
+            IF #tmp_Pole_OK[6] AND (#tmp_Pole[6] <= 3300) THEN
+                "Dane_MQTT_publish_1".K6_mV := DINT_TO_INT(#tmp_Pole[6]);
+                "Dane_MQTT_publish_1".K6_Napiecie := INT_TO_REAL("Dane_MQTT_publish_1".K6_mV) / 1000.0;
+                "Dane_MQTT_publish_1".K6_Prad := INT_TO_REAL("Dane_MQTT_publish_1".K6_mV) / "Dane_MQTT_publish_1".R6_Bocznik;
+                "Dane_MQTT_publish_1".K6_Temp := "Dane_MQTT_publish_1".K6_T_min + ("Dane_MQTT_publish_1".K6_Prad - 4.0) / 16.0 * ("Dane_MQTT_publish_1".K6_T_max - "Dane_MQTT_publish_1".K6_T_min);
+                "Dane_MQTT_publish_1".K6_Blad_Czujnika := ("Dane_MQTT_publish_1".K6_Prad < "Dane_MQTT_publish_1".Prog_Przerwa_mA)
+                    OR ("Dane_MQTT_publish_1".K6_Prad > "Dane_MQTT_publish_1".Prog_Zwarcie_mA)
+                    OR ("Dane_MQTT_publish_1".K6_mV >= "Dane_MQTT_publish_1".Prog_Nasycenie_mV);
+                "Dane_MQTT_publish_1".Nowa_K6 := TRUE;
+            END_IF;
+
+            // K7 (pole 7, ESP32 GPIO33, FT Przepływ-W): 0…75 L/min, R9
+            IF #tmp_Pole_OK[7] AND (#tmp_Pole[7] <= 3300) THEN
+                "Dane_MQTT_publish_1".K7_mV := DINT_TO_INT(#tmp_Pole[7]);
+                "Dane_MQTT_publish_1".K7_Napiecie := INT_TO_REAL("Dane_MQTT_publish_1".K7_mV) / 1000.0;
+                "Dane_MQTT_publish_1".K7_Prad := INT_TO_REAL("Dane_MQTT_publish_1".K7_mV) / "Dane_MQTT_publish_1".R9_Bocznik;
+                "Dane_MQTT_publish_1".K7_Przeplyw := ("Dane_MQTT_publish_1".K7_Prad - 4.0) / 16.0 * "Dane_MQTT_publish_1".K7_Q_max;
+                "Dane_MQTT_publish_1".K7_Blad_Czujnika := ("Dane_MQTT_publish_1".K7_Prad < "Dane_MQTT_publish_1".Prog_Przerwa_mA)
+                    OR ("Dane_MQTT_publish_1".K7_Prad > "Dane_MQTT_publish_1".Prog_Zwarcie_mA)
+                    OR ("Dane_MQTT_publish_1".K7_mV >= "Dane_MQTT_publish_1".Prog_Nasycenie_mV);
+                "Dane_MQTT_publish_1".Nowa_K7 := TRUE;
+            END_IF;
+
+            // K8 (pole 8, ESP32 GPIO32, FT Przepływ-P): 0…75 L/min, R10
+            IF #tmp_Pole_OK[8] AND (#tmp_Pole[8] <= 3300) THEN
+                "Dane_MQTT_publish_1".K8_mV := DINT_TO_INT(#tmp_Pole[8]);
+                "Dane_MQTT_publish_1".K8_Napiecie := INT_TO_REAL("Dane_MQTT_publish_1".K8_mV) / 1000.0;
+                "Dane_MQTT_publish_1".K8_Prad := INT_TO_REAL("Dane_MQTT_publish_1".K8_mV) / "Dane_MQTT_publish_1".R10_Bocznik;
+                "Dane_MQTT_publish_1".K8_Przeplyw := ("Dane_MQTT_publish_1".K8_Prad - 4.0) / 16.0 * "Dane_MQTT_publish_1".K8_Q_max;
+                "Dane_MQTT_publish_1".K8_Blad_Czujnika := ("Dane_MQTT_publish_1".K8_Prad < "Dane_MQTT_publish_1".Prog_Przerwa_mA)
+                    OR ("Dane_MQTT_publish_1".K8_Prad > "Dane_MQTT_publish_1".Prog_Zwarcie_mA)
+                    OR ("Dane_MQTT_publish_1".K8_mV >= "Dane_MQTT_publish_1".Prog_Nasycenie_mV);
+                "Dane_MQTT_publish_1".Nowa_K8 := TRUE;
+            END_IF;
+
+            // Echo heartbeatu PLC (pole 9)
+            IF #tmp_Pole_OK[9] THEN
+                "Dane_MQTT_publish_1".Nowe_Echo := TRUE;
+            END_IF;
+
+        END_IF;
+
+        // Wiadomość obsłużona – kolejną wpisze LMQTT_Client
+        "Dane_MQTT_publish_1".Odebrany_Temat := WSTRING#'';
+    END_IF;
+END_REGION
+
+REGION Nadzór świeżości danych (timer restartowany każdą nową wiadomością)
+    "Dane_MQTT_publish_1".T_Swiezosc_K1(IN := NOT "Dane_MQTT_publish_1".Nowa_K1, PT := "Dane_MQTT_publish_1".Timeout_Danych);
+    "Dane_MQTT_publish_1".T_Swiezosc_K2(IN := NOT "Dane_MQTT_publish_1".Nowa_K2, PT := "Dane_MQTT_publish_1".Timeout_Danych);
+    "Dane_MQTT_publish_1".T_Swiezosc_K3(IN := NOT "Dane_MQTT_publish_1".Nowa_K3, PT := "Dane_MQTT_publish_1".Timeout_Danych);
+    "Dane_MQTT_publish_1".T_Swiezosc_K4(IN := NOT "Dane_MQTT_publish_1".Nowa_K4, PT := "Dane_MQTT_publish_1".Timeout_Danych);
+    "Dane_MQTT_publish_1".T_Swiezosc_K5(IN := NOT "Dane_MQTT_publish_1".Nowa_K5, PT := "Dane_MQTT_publish_1".Timeout_Danych);
+    "Dane_MQTT_publish_1".T_Swiezosc_K6(IN := NOT "Dane_MQTT_publish_1".Nowa_K6, PT := "Dane_MQTT_publish_1".Timeout_Danych);
+    "Dane_MQTT_publish_1".T_Swiezosc_K7(IN := NOT "Dane_MQTT_publish_1".Nowa_K7, PT := "Dane_MQTT_publish_1".Timeout_Danych);
+    "Dane_MQTT_publish_1".T_Swiezosc_K8(IN := NOT "Dane_MQTT_publish_1".Nowa_K8, PT := "Dane_MQTT_publish_1".Timeout_Danych);
+    "Dane_MQTT_publish_1".T_Swiezosc_DI(IN := NOT "Dane_MQTT_publish_1".Nowa_DI, PT := "Dane_MQTT_publish_1".Timeout_Danych);
+
+    "Dane_MQTT_publish_1".K1_Brak_Danych := "Dane_MQTT_publish_1".T_Swiezosc_K1.Q;
+    "Dane_MQTT_publish_1".K2_Brak_Danych := "Dane_MQTT_publish_1".T_Swiezosc_K2.Q;
+    "Dane_MQTT_publish_1".K3_Brak_Danych := "Dane_MQTT_publish_1".T_Swiezosc_K3.Q;
+    "Dane_MQTT_publish_1".K4_Brak_Danych := "Dane_MQTT_publish_1".T_Swiezosc_K4.Q;
+    "Dane_MQTT_publish_1".K5_Brak_Danych := "Dane_MQTT_publish_1".T_Swiezosc_K5.Q;
+    "Dane_MQTT_publish_1".K6_Brak_Danych := "Dane_MQTT_publish_1".T_Swiezosc_K6.Q;
+    "Dane_MQTT_publish_1".K7_Brak_Danych := "Dane_MQTT_publish_1".T_Swiezosc_K7.Q;
+    "Dane_MQTT_publish_1".K8_Brak_Danych := "Dane_MQTT_publish_1".T_Swiezosc_K8.Q;
+    "Dane_MQTT_publish_1".Kaseta_Brak_Danych := "Dane_MQTT_publish_1".T_Swiezosc_DI.Q;
+
+    // ESP32 #2 (koncentrator) uznany za działający, gdy dochodzi wiadomość zbiorcza
+    // (pewniejsze niż jednorazowy, łatwy do zgubienia komunikat lab/esp32/status)
+    "Dane_MQTT_publish_1".ESP32_Online := NOT ("Dane_MQTT_publish_1".K5_Brak_Danych AND "Dane_MQTT_publish_1".K6_Brak_Danych
+                                               AND "Dane_MQTT_publish_1".K7_Brak_Danych AND "Dane_MQTT_publish_1".K8_Brak_Danych);
+
+    // Samokontrola wysyłania: ESP32 działa, a echo heartbeatu nie wraca
+    // przez 10 s -> publikacje PLC nie docierają do brokera (restart w Network 1)
+    "Dane_MQTT_publish_1".T_Echo(IN := NOT "Dane_MQTT_publish_1".Nowe_Echo AND "Dane_MQTT_publish_1".ESP32_Online
+                    AND "LMQTT_Client_DB".valid AND "Dane_MQTT_publish_1".Subskrypcja_Gotowa,
+              PT := T#10S);
+    "Dane_MQTT_publish_1".Echo_Brak := "Dane_MQTT_publish_1".T_Echo.Q;
+
+    "Dane_MQTT_publish_1".Alarm_Zbiorczy :=
+           "Dane_MQTT_publish_1".K1_Blad_Czujnika OR "Dane_MQTT_publish_1".K1_Brak_Danych
+        OR "Dane_MQTT_publish_1".K2_Blad_Czujnika OR "Dane_MQTT_publish_1".K2_Brak_Danych
+        OR "Dane_MQTT_publish_1".K3_Blad_Czujnika OR "Dane_MQTT_publish_1".K3_Brak_Danych
+        OR "Dane_MQTT_publish_1".K4_Blad_Czujnika OR "Dane_MQTT_publish_1".K4_Brak_Danych
+        OR "Dane_MQTT_publish_1".K5_Blad_Czujnika OR "Dane_MQTT_publish_1".K5_Brak_Danych
+        OR "Dane_MQTT_publish_1".K6_Blad_Czujnika OR "Dane_MQTT_publish_1".K6_Brak_Danych
+        OR "Dane_MQTT_publish_1".K7_Blad_Czujnika OR "Dane_MQTT_publish_1".K7_Brak_Danych
+        OR "Dane_MQTT_publish_1".K8_Blad_Czujnika OR "Dane_MQTT_publish_1".K8_Brak_Danych
+        OR "Dane_MQTT_publish_1".Kaseta_Brak_Danych
+        OR NOT "Dane_MQTT_publish_1".ESP32_Online;
+END_REGION

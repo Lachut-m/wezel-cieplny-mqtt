@@ -1,0 +1,196 @@
+// ============================================================================
+// Dane_MQTT_publish_1 [DB1] – wersja 0.3 (2026-11-26)
+// Komunikacja MQTT + pomiary K1–K8 + diagnostyka.
+// Zmienne 1–48: bez zmian (zachowane nazwy, w tym "Odebrabe_Bajty").
+// Zmienne od sekcji "NOWE": dopisać w edytorze DB albo wygenerować blok
+// z tego źródła (External source files -> Generate blocks from source;
+// najpierw Project -> Archive). Po zmianie: Download z reinicjalizacją DB.
+// ============================================================================
+DATA_BLOCK "Dane_MQTT_publish_1"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.5
+NON_RETAIN
+   VAR
+      Konfiguraca_IP : "LMQTT_typeConnParam";
+      ID_Klienta { S7_SetPoint := 'True'} : WString[30];
+      Temat_temperatura : WString[30];
+      Odebrabe_Bajty : Array[0..63] of Byte;   // 0.4: powiększone (wiadomość zbiorcza)
+      Odebrany_Temat : WString[30];
+      Puste_Wstring : WString[30];
+      Puste_Bajty : Array[0..0] of Byte;
+      publish : Bool;
+      subscribe : Bool;
+      enable : Bool;
+      Temperatura_Stala : Array[0..10] of Byte;
+      Temperatura_Float : Real;        // nieużywana (pozostałość)
+      Temp_String : String;            // nieużywana (pozostałość)
+      Wyjscie_PID : Real;              // nieużywana (pozostałość)
+      Temat_Wyjscie : WString;
+      Wyjscie_Bajty : Array[0..10] of Byte;   // payload publikacji
+      Dlugosc_Wiadomosci : UInt;
+      Aktywny_Temat : WString;
+      Subskrypcja_Gotowa : Bool;
+      Temperatura_Powrot_Float : Real;
+      Czujnik_Analog_Float : Real;
+      DI_All : Byte;                   // bit 0 = DI0 = DI_BOILER_STATUS
+      AI_0_Raw : Int;
+      AI_1_Raw : Int;
+      AI_2_Raw : Int;
+      AI_3_Raw : Int;
+      AI_0_Napiecie : Real;            // [V]
+      AI_1_Napiecie : Real;
+      AI_2_Napiecie : Real;
+      AI_3_Napiecie : Real;
+      DQ_All : Byte;                   // bit 4 = FAN_2, bit 5 = FAN_1, bit 6 = HEATER
+      AQ_0_Raw : Int;                  // nieużywana (pompy sterowane ręcznie)
+      AQ_1_Raw : Int;
+      Krok_MQTT : Int;
+      Licznik_Cyklu : Int;             // licznik cykli publikacji (diagnostyka)
+      K5_mV : Int;
+      K6_mV : Int;
+      K5_Napiecie : Real;              // [V]
+      K6_Napiecie : Real;
+      K1_Temp : Real;                  // [°C]
+      K2_Temp : Real;
+      K3_Temp : Real;
+      K4_Temp : Real;
+      K5_Temp : Real;
+      K6_Temp : Real;
+
+      // ===== NOWE: parametry torów pomiarowych =====
+      q_AI : Real;                     // [V/LSB] AI kasety: 3,3·3,3/4096 (kalibracja 1909 LSB <-> 5,08 V)
+      R1_Bocznik : Real;               // [Ω] K1
+      R2_Bocznik : Real;               // [Ω] K2
+      R3_Bocznik : Real;               // [Ω] K3
+      R4_Bocznik : Real;               // [Ω] K4
+      R5_Bocznik : Real;               // [Ω] K5
+      R6_Bocznik : Real;               // [Ω] K6
+      R9_Bocznik : Real;               // [Ω] K7 (przepływ-W)
+      R10_Bocznik : Real;              // [Ω] K8 (przepływ-P)
+      K4_T_min : Real;                 // [°C] TSM470
+      K4_T_max : Real;
+      K5_T_min : Real;                 // [°C] TT P100-Zew (w sali): 0…50 °C – do potwierdzenia z tabliczki
+      K5_T_max : Real;
+      K6_T_min : Real;                 // [°C]
+      K6_T_max : Real;
+      K7_Q_max : Real;                 // [L/min] SM7020: 4 mA = 0, 20 mA = Q_max
+      K8_Q_max : Real;
+      Prog_Przerwa_mA : Real;          // poniżej: przerwa pętli
+      Prog_Zwarcie_mA : Real;          // powyżej: zwarcie / przekroczenie zakresu
+      Prog_Nasycenie_mV : Int;         // ESP32: od tej wartości nasycenie ADC
+      Timeout_Danych : Time;           // nadzór świeżości danych
+      Okres_Publikacji : Time;         // cykliczne odświeżanie dq_all i heartbeat
+
+      // ===== NOWE: pomiary K7–K8 i prądy pętli =====
+      K7_mV : Int;
+      K8_mV : Int;
+      K7_Napiecie : Real;              // [V]
+      K8_Napiecie : Real;
+      K1_Prad : Real;                  // [mA]
+      K2_Prad : Real;
+      K3_Prad : Real;
+      K4_Prad : Real;
+      K5_Prad : Real;
+      K6_Prad : Real;
+      K7_Prad : Real;
+      K8_Prad : Real;
+      K7_Przeplyw : Real;              // [L/min] przepływ-W (obieg wtórny)
+      K8_Przeplyw : Real;              // [L/min] przepływ-P (obieg pierwotny)
+
+      // ===== NOWE: diagnostyka =====
+      K1_Blad_Czujnika : Bool;         // prąd poza zakresem / nasycenie ADC
+      K2_Blad_Czujnika : Bool;
+      K3_Blad_Czujnika : Bool;
+      K4_Blad_Czujnika : Bool;
+      K5_Blad_Czujnika : Bool;
+      K6_Blad_Czujnika : Bool;
+      K7_Blad_Czujnika : Bool;
+      K8_Blad_Czujnika : Bool;
+      K1_Brak_Danych : Bool;           // brak wiadomości dłużej niż Timeout_Danych
+      K2_Brak_Danych : Bool;
+      K3_Brak_Danych : Bool;
+      K4_Brak_Danych : Bool;
+      K5_Brak_Danych : Bool;
+      K6_Brak_Danych : Bool;
+      K7_Brak_Danych : Bool;
+      K8_Brak_Danych : Bool;
+      Kaseta_Brak_Danych : Bool;       // brak di_all z kasety obiektowej
+      ESP32_Online : Bool;             // lab/esp32/status (LWT)
+      Alarm_Zbiorczy : Bool;
+      Licznik_Bledow_MQTT : Int;
+      Nowa_K1 : Bool;                  // impuls: w tym cyklu odebrano wiadomość
+      Nowa_K2 : Bool;
+      Nowa_K3 : Bool;
+      Nowa_K4 : Bool;
+      Nowa_K5 : Bool;
+      Nowa_K6 : Bool;
+      Nowa_K7 : Bool;
+      Nowa_K8 : Bool;
+      Nowa_DI : Bool;
+      T_Swiezosc_K1 : TON_TIME;
+      T_Swiezosc_K2 : TON_TIME;
+      T_Swiezosc_K3 : TON_TIME;
+      T_Swiezosc_K4 : TON_TIME;
+      T_Swiezosc_K5 : TON_TIME;
+      T_Swiezosc_K6 : TON_TIME;
+      T_Swiezosc_K7 : TON_TIME;
+      T_Swiezosc_K8 : TON_TIME;
+      T_Swiezosc_DI : TON_TIME;
+
+      // ===== NOWE: publikacja =====
+      DQ_All_Wyslany : Byte;           // ostatni bajt potwierdzony przez LMQTT (wykrywanie zmiany)
+      Heartbeat_Licznik : Int;         // 0..9, payload lab/plc/heartbeat
+      T_Publikacja : TON_TIME;
+      Czeka_Na_Zwolnienie : Bool;      // krok przejściowy po done/error (0.3.1)
+      Licznik_Zwolnienia : Int;        // zabezpieczenie kroku przejściowego (0.3.1)
+      Samokontrola : Bool;             // 0.5: automatyczny restart przy braku echa heartbeatu
+      Nowe_Echo : Bool;                // impuls: wiadomość zbiorcza zawierała echo heartbeatu
+      Echo_Brak : Bool;                // brak echa > 10 s
+      Licznik_Restartow : Int;         // liczba automatycznych restartów połączenia
+      T_Echo : TON_TIME;
+      T_Restart : TON_TIME;
+   END_VAR
+
+
+BEGIN
+   Konfiguraca_IP.hwId := 64;
+   Konfiguraca_IP.connId := 5;
+   Konfiguraca_IP.brokerAddress.ipAddress.ADDR[1] := 192;
+   Konfiguraca_IP.brokerAddress.ipAddress.ADDR[2] := 168;
+   Konfiguraca_IP.brokerAddress.ipAddress.ADDR[3] := 0;
+   Konfiguraca_IP.brokerAddress.ipAddress.ADDR[4] := 210;
+   Konfiguraca_IP.brokerAddress.port := 1883;
+   Konfiguraca_IP.keepAlive := 60;
+   ID_Klienta := WSTRING#'PLC_Pub_1';
+   Temat_temperatura := WSTRING#'lab/kaseta/ai/2';
+   Odebrany_Temat := WSTRING#'';
+   publish := false;
+   subscribe := true;
+   enable := true;
+   Temat_Wyjscie := WSTRING#'lab/kaseta/dq_all';
+   q_AI := 0.0026587;
+   R1_Bocznik := 458.0;
+   R2_Bocznik := 457.0;
+   R3_Bocznik := 454.0;
+   R4_Bocznik := 479.0;
+   R5_Bocznik := 152.0;
+   R6_Bocznik := 151.0;
+   R9_Bocznik := 155.0;
+   R10_Bocznik := 155.0;
+   K4_T_min := 0.0;
+   K4_T_max := 50.0;
+   K5_T_min := 0.0;
+   K5_T_max := 50.0;
+   K6_T_min := 0.0;
+   K6_T_max := 100.0;
+   K7_Q_max := 75.0;
+   K8_Q_max := 75.0;
+   Prog_Przerwa_mA := 3.5;
+   Prog_Zwarcie_mA := 20.5;
+   Prog_Nasycenie_mV := 3100;
+   Timeout_Danych := T#5S;
+   Okres_Publikacji := T#500MS;
+   DQ_All_Wyslany := 16#FF;
+   Samokontrola := TRUE;
+
+END_DATA_BLOCK

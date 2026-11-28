@@ -1,0 +1,146 @@
+// =====================================================================
+// Main [OB1] – Network 1: maszyna stanów klienta MQTT (wersja 0.5)
+// 0.3.1: po każdym 'done' krok przejściowy (Czeka_Na_Zwolnienie) –
+//        następne zlecenie dopiero, gdy LMQTT zdejmie done i busy.
+//        Bez tego co drugie zlecenie było pomijane (done trwa > 1 cykl).
+// Kroki 0–1 : subskrypcja lab/esp32/pomiary i lab/esp32/status
+// Krok 20   : praca – odbiór w tle; publikacja przy zmianie DQ_All
+//             lub co Okres_Publikacji (odświeżanie)
+// Krok 21   : publikacja lab/kaseta/dq_all (1 surowy bajt)
+// Krok 22   : publikacja lab/plc/heartbeat ('0'..'9') – dla watchdoga ESP32 #2
+//
+// Zmienne Temp w interfejsie OB1 (wspólne dla Network 1, 3 i 4):
+//   tmp_Dl : Int;  tmp_i : Int;  tmp_Znak : Int;  tmp_Wartosc : DInt;
+//   tmp_Poprawne : Bool;  tmp_Wazna : Bool;  tmp_T : Real;  tmp_Tmax : Real;
+//   tmp_DQ : Byte;  tmp_k : Int;
+//   tmp_Pole : Array[0..9] of DInt;  tmp_Pole_OK : Array[0..9] of Bool;
+//
+// 0.5: samokontrola wysyłania – gdy echo heartbeatu (pole 9 wiadomości
+//      zbiorczej) nie wraca przez 10 s, połączenie jest restartowane
+//      (enable FALSE na 3 s). Ręczne wyłączenie klienta: najpierw Samokontrola := FALSE.
+// =====================================================================
+
+REGION Samokontrola wysyłania (automatyczny restart połączenia)
+    IF "Dane_MQTT_publish_1".Samokontrola AND "Dane_MQTT_publish_1".Echo_Brak AND "Dane_MQTT_publish_1".enable THEN
+        "Dane_MQTT_publish_1".enable := FALSE;
+        IF "Dane_MQTT_publish_1".Licznik_Restartow < 32000 THEN
+            "Dane_MQTT_publish_1".Licznik_Restartow := "Dane_MQTT_publish_1".Licznik_Restartow + 1;
+        END_IF;
+    END_IF;
+    "Dane_MQTT_publish_1".T_Restart(IN := NOT "Dane_MQTT_publish_1".enable AND "Dane_MQTT_publish_1".Samokontrola, PT := T#3S);
+    IF "Dane_MQTT_publish_1".T_Restart.Q THEN
+        "Dane_MQTT_publish_1".enable := TRUE;
+    END_IF;
+END_REGION
+
+IF NOT "LMQTT_Client_DB".valid THEN
+    // Brak połączenia z brokerem – reset sekwencji, po powrocie
+    // ponowna subskrypcja i wymuszona publikacja dq_all
+    "Dane_MQTT_publish_1".Krok_MQTT := 0;
+    "Dane_MQTT_publish_1".subscribe := FALSE;
+    "Dane_MQTT_publish_1".publish := FALSE;
+    "Dane_MQTT_publish_1".Subskrypcja_Gotowa := FALSE;
+    "Dane_MQTT_publish_1".DQ_All_Wyslany := 16#FF;
+    "Dane_MQTT_publish_1".Czeka_Na_Zwolnienie := FALSE;
+
+ELSIF "Dane_MQTT_publish_1".Czeka_Na_Zwolnienie THEN
+    // Krok przejściowy: żądanie zdjęte, czekamy aż LMQTT skasuje done i busy.
+    // Dopiero wtedy kolejny krok może wystawić nowe zbocze subscribe/publish.
+    "Dane_MQTT_publish_1".subscribe := FALSE;
+    "Dane_MQTT_publish_1".publish := FALSE;
+    // Zabezpieczenie przed zawieszeniem: po 20 cyklach zwolnienie bezwarunkowe
+    "Dane_MQTT_publish_1".Licznik_Zwolnienia := "Dane_MQTT_publish_1".Licznik_Zwolnienia + 1;
+    IF (NOT "LMQTT_Client_DB".done AND NOT "LMQTT_Client_DB".busy)
+       OR ("Dane_MQTT_publish_1".Licznik_Zwolnienia >= 20) THEN
+        "Dane_MQTT_publish_1".Czeka_Na_Zwolnienie := FALSE;
+        "Dane_MQTT_publish_1".Licznik_Zwolnienia := 0;
+    END_IF;
+
+ELSIF "LMQTT_Client_DB".error AND NOT "LMQTT_Client_DB".busy
+      AND ("Dane_MQTT_publish_1".subscribe OR "Dane_MQTT_publish_1".publish) THEN
+    // Błąd zlecenia: zdjęcie zlecenia (kolejne wywołanie da nowe zbocze)
+    "Dane_MQTT_publish_1".subscribe := FALSE;
+    "Dane_MQTT_publish_1".publish := FALSE;
+    "Dane_MQTT_publish_1".Czeka_Na_Zwolnienie := TRUE;
+    IF "Dane_MQTT_publish_1".Licznik_Bledow_MQTT < 32000 THEN
+        "Dane_MQTT_publish_1".Licznik_Bledow_MQTT := "Dane_MQTT_publish_1".Licznik_Bledow_MQTT + 1;
+    END_IF;
+    // Kroki 0–9: ponowienie tej samej subskrypcji.
+    // Kroki 21–22: powrót do 20; DQ_All_Wyslany bez zmian -> ponowna wysyłka.
+    IF "Dane_MQTT_publish_1".Krok_MQTT >= 20 THEN
+        "Dane_MQTT_publish_1".Krok_MQTT := 20;
+    END_IF;
+
+ELSE
+    CASE "Dane_MQTT_publish_1".Krok_MQTT OF
+        // --- ETAP 1: SUBSKRYPCJA (jeden temat na krok) ---
+        0..1:
+            // Od 0.4: PLC subskrybuje tylko wiadomość zbiorczą koncentratora
+            // (ESP32 #2) i status ESP32 – serie wiadomości z kasety gubiły się w LMQTT.
+            IF "Dane_MQTT_publish_1".Krok_MQTT = 0 THEN
+                "Dane_MQTT_publish_1".Aktywny_Temat := WSTRING#'lab/esp32/pomiary';
+            ELSE
+                "Dane_MQTT_publish_1".Aktywny_Temat := WSTRING#'lab/esp32/status';
+            END_IF;
+            "Dane_MQTT_publish_1".subscribe := TRUE;
+            IF "LMQTT_Client_DB".done THEN
+                "Dane_MQTT_publish_1".subscribe := FALSE;
+                "Dane_MQTT_publish_1".Czeka_Na_Zwolnienie := TRUE;
+                IF "Dane_MQTT_publish_1".Krok_MQTT >= 1 THEN
+                    "Dane_MQTT_publish_1".Subskrypcja_Gotowa := TRUE;
+                    "Dane_MQTT_publish_1".Krok_MQTT := 20;
+                ELSE
+                    "Dane_MQTT_publish_1".Krok_MQTT := 1;
+                END_IF;
+            END_IF;
+
+        // --- ETAP 2: PRACA ---
+        20: // Oczekiwanie: zmiana stanu wyjść lub upływ okresu odświeżania
+            "Dane_MQTT_publish_1".subscribe := FALSE;
+            "Dane_MQTT_publish_1".publish := FALSE;
+            IF ("Dane_MQTT_publish_1".DQ_All <> "Dane_MQTT_publish_1".DQ_All_Wyslany)
+               OR "Dane_MQTT_publish_1".T_Publikacja.Q THEN
+                // Akcja wejściowa kroku 21: zamrożenie wysyłanego bajtu
+                "Dane_MQTT_publish_1".Aktywny_Temat := WSTRING#'lab/kaseta/dq_all';
+                "Dane_MQTT_publish_1".Wyjscie_Bajty[0] := "Dane_MQTT_publish_1".DQ_All;
+                "Dane_MQTT_publish_1".Dlugosc_Wiadomosci := 1;
+                "Dane_MQTT_publish_1".Krok_MQTT := 21;
+            END_IF;
+
+        21: // Publikacja DQ_All
+            "Dane_MQTT_publish_1".publish := TRUE;
+            IF "LMQTT_Client_DB".done THEN
+                "Dane_MQTT_publish_1".publish := FALSE;
+                "Dane_MQTT_publish_1".Czeka_Na_Zwolnienie := TRUE;
+                "Dane_MQTT_publish_1".DQ_All_Wyslany := "Dane_MQTT_publish_1".Wyjscie_Bajty[0];
+                // Akcja wejściowa kroku 22: heartbeat
+                "Dane_MQTT_publish_1".Heartbeat_Licznik := ("Dane_MQTT_publish_1".Heartbeat_Licznik + 1) MOD 10;
+                "Dane_MQTT_publish_1".Aktywny_Temat := WSTRING#'lab/plc/heartbeat';
+                "Dane_MQTT_publish_1".Wyjscie_Bajty[0] := INT_TO_BYTE("Dane_MQTT_publish_1".Heartbeat_Licznik + 48);
+                "Dane_MQTT_publish_1".Dlugosc_Wiadomosci := 1;
+                "Dane_MQTT_publish_1".Krok_MQTT := 22;
+            END_IF;
+
+        22: // Publikacja heartbeatu
+            "Dane_MQTT_publish_1".publish := TRUE;
+            IF "LMQTT_Client_DB".done THEN
+                "Dane_MQTT_publish_1".publish := FALSE;
+                "Dane_MQTT_publish_1".Czeka_Na_Zwolnienie := TRUE;
+                IF "Dane_MQTT_publish_1".Licznik_Cyklu < 32000 THEN
+                    "Dane_MQTT_publish_1".Licznik_Cyklu := "Dane_MQTT_publish_1".Licznik_Cyklu + 1;
+                ELSE
+                    "Dane_MQTT_publish_1".Licznik_Cyklu := 0;
+                END_IF;
+                "Dane_MQTT_publish_1".Krok_MQTT := 20;
+            END_IF;
+
+        ELSE // nieznany krok – powrót do subskrypcji
+            "Dane_MQTT_publish_1".subscribe := FALSE;
+            "Dane_MQTT_publish_1".publish := FALSE;
+            "Dane_MQTT_publish_1".Krok_MQTT := 0;
+    END_CASE;
+END_IF;
+
+// Timer okresu odświeżania – wywoływany w każdym cyklu OB1
+"Dane_MQTT_publish_1".T_Publikacja(IN := ("Dane_MQTT_publish_1".Krok_MQTT = 20),
+                                   PT := "Dane_MQTT_publish_1".Okres_Publikacji);
