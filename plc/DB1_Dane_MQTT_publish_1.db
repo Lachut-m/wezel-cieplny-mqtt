@@ -1,10 +1,6 @@
 // ============================================================================
 // Dane_MQTT_publish_1 [DB1] – wersja 0.3 (2026-11-26)
 // Komunikacja MQTT + pomiary K1–K8 + diagnostyka.
-// Zmienne 1–48: bez zmian (zachowane nazwy, w tym "Odebrabe_Bajty").
-// Zmienne od sekcji "NOWE": dopisać w edytorze DB albo wygenerować blok
-// z tego źródła (External source files -> Generate blocks from source;
-// najpierw Project -> Archive). Po zmianie: Download z reinicjalizacją DB.
 // ============================================================================
 DATA_BLOCK "Dane_MQTT_publish_1"
 { S7_Optimized_Access := 'TRUE' }
@@ -22,9 +18,6 @@ NON_RETAIN
       subscribe : Bool;
       enable : Bool;
       Temperatura_Stala : Array[0..10] of Byte;
-      Temperatura_Float : Real;        // nieużywana (pozostałość)
-      Temp_String : String;            // nieużywana (pozostałość)
-      Wyjscie_PID : Real;              // nieużywana (pozostałość)
       Temat_Wyjscie : WString;
       Wyjscie_Bajty : Array[0..10] of Byte;   // payload publikacji
       Dlugosc_Wiadomosci : UInt;
